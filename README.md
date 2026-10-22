@@ -1,5 +1,53 @@
 # Emmy Hackathon — write a PTX compiler for Kernel IR
 
+## Compiler implementation
+
+`compile.py` translates the typed Kernel IR directly into PTX 8.0 for `sm_89`.
+It uses Emmy only to deserialize the graph and access IR data. It does not invoke
+Emmy's CUDA renderer, `nvcc`, or another compiler. Python 3.12 or newer is required.
+
+```bash
+python -m pip install -r requirements.txt
+python compile.py problems/r01_array_sum/k_sum_1_reduce.ir.json > out.ptx
+python submit.py r01_array_sum --compiler compile.py
+python test_compile.py -v          # local CLI and metadata checks
+python test_compile.py --gpu -v    # also run synthetic variants on the hosted GPU
+```
+
+On Windows, the existing environment can be used as `.venv/Scripts/python`.
+Keep `meta.json` next to each IR file: its matching entry's `arg_order` determines
+the parameter signature. Successful compilation writes only PTX to stdout;
+unsupported input produces a diagnostic on stderr and a nonzero exit code.
+
+The compiler allocates virtual registers and recursively lowers expressions and
+statements. A `Tile` decodes a linear thread ID into the IR's axis coordinates,
+with a bounds guard for excess threads. Contiguous vector loads and stores are
+lowered as scalar accesses. Loops seed their immediate accumulators at entry;
+`seed=False` preserves an accumulator across nested loops. Local definitions get
+fresh registers so a nested scope cannot overwrite an outer value.
+
+Reductions emit XOR warp shuffles, then shared-memory tree combines where needed.
+Every component is shuffled before the supplied combine program runs, preserving
+the coupled maximum and sum used by online softmax. Matmul emits `cp.async`
+copies, commit/wait groups, and the specified barriers. Shared allocations above
+48 KiB use the dynamic memory provided by the launch metadata. Atomic writes use
+PTX reduction instructions; `submit.py` applies the metadata's `zero_outputs`.
+
+Coverage: all 15 public problems across pointwise, reductions, matmul, fused,
+and attention passed `submit.py --compiler compile.py` on the hosted RTX 5090
+on October 22, 2026. The additional GPU tests change shapes, entry names,
+operations and argument order, and exercise partial warps, nested accumulator
+seeds, lexical scopes, expressions, and segmented shared reductions.
+
+The hidden evaluation set has not been tested. Scalar arithmetic supports f32
+and i32, with the operations listed in `Compiler.compute`; other dtypes or
+operations fail explicitly. Tensor cores, TMA, serial launch axes, auxiliary
+producer threads and swizzled shared-memory copies are not implemented.
+Raster ordering and loop-unroll hints are omitted; they affect performance,
+not the covered iteration space. Correctness is prioritized over kernel speed.
+
+The original challenge instructions follow.
+
 Emmy (github.com/cloudrift-ai/emmy) compiles PyTorch to CUDA C++ and builds it with `nvcc`.
 **Your task: write a compiler that takes Emmy's Kernel IR and emits PTX directly**, skipping the
 CUDA C++ step. `ptxas` turns PTX into the same GPU binary ~19× faster than the full `nvcc`

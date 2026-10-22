@@ -1,0 +1,190 @@
+"""Local contract checks; run GPU correctness with submit.py --compiler compile.py."""
+
+import json
+import math
+from dataclasses import replace
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+from emmy.compiler.dtype import F32
+from emmy.compiler.graph import Graph
+from emmy.compiler.ir.axis import Axis, Dim
+from emmy.compiler.ir.expr import BinaryExpr, Literal, TernaryExpr, Var
+from emmy.compiler.ir.kernel.ir import Smem, Sync, Tile, TreeHalve, WarpShuffle
+from emmy.compiler.ir.stmt import Accum, Assign, Cond, Init, Let, Load, Loop, StridedLoop, Write
+
+
+ROOT = Path(__file__).resolve().parent
+GPU = "--gpu" in sys.argv
+if GPU:
+    sys.argv.remove("--gpu")
+
+
+class CompilerTests(unittest.TestCase):
+    def compile(self, path):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "compile.py"), str(path)],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    def test_every_public_kernel_compiles(self):
+        for path in sorted((ROOT / "problems").glob("*/*.ir.json")):
+            with self.subTest(kernel=path):
+                result = self.compile(path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout.startswith(".version"))
+                self.assertIn(".entry " + path.name.removesuffix(".ir.json"), result.stdout)
+                self.assertTrue(result.stdout.isascii())
+
+    def test_metadata_parameter_order_is_authoritative(self):
+        source = ROOT / "problems/p00_scalar_add"
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            ir = next(source.glob("*.ir.json"))
+            (target / ir.name).write_bytes(ir.read_bytes())
+            meta = json.loads((source / "meta.json").read_text())
+            meta["kernels"][0]["arg_order"].reverse()
+            (target / "meta.json").write_text(json.dumps(meta))
+            result = self.compile(target / ir.name)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            signature = result.stdout.split(".entry", 1)[1].split(")", 1)[0]
+            positions = [signature.index("param_" + n) for n in meta["kernels"][0]["arg_order"]]
+            self.assertEqual(positions, sorted(positions))
+
+    def test_missing_metadata_fails_without_partial_ptx(self):
+        source = next((ROOT / "problems/p00_scalar_add").glob("*.ir.json"))
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / source.name
+            target.write_bytes(source.read_bytes())
+            result = self.compile(target)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("meta.json", result.stderr)
+
+
+@unittest.skipUnless(GPU, "enable hosted GPU checks with --gpu")
+class GPUVariants(unittest.TestCase):
+    def check_kernel(self, body, shape, expected, block=64, grid=1, reverse=False):
+        source = ROOT / "problems/p00_scalar_add"
+        graph = Graph.from_dict(json.loads(next(source.glob("*.ir.json")).read_text()))
+        for name in ("x0", "x1", "add"):
+            node = graph.nodes[name]
+            dims = expected.shape if name == "add" else shape
+            tensor = replace(node.outputs[0], shape=tuple(Dim(n) for n in dims))
+            graph.nodes[name] = replace(node, outputs=(tensor,))
+        graph.nodes["add"] = replace(graph.nodes["add"], op=replace(
+            graph.nodes["add"].op, name="unseen_kernel", body=body,
+        ))
+        meta = json.loads((source / "meta.json").read_text())
+        meta.update(rtol=1e-5, atol=1e-5)
+        kernel = meta["kernels"][0]
+        kernel.update(entry="unseen_kernel", block=[block, 1, 1], grid=[grid, 1, 1])
+        for arg in kernel["args"]:
+            arg["shape"] = list(expected.shape if arg["name"] == "add" else shape)
+        if reverse:
+            kernel["args"].reverse()
+            kernel["arg_order"].reverse()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "unseen_kernel.ir.json").write_text(json.dumps(graph.to_dict(), default=repr))
+            (path / "meta.json").write_text(json.dumps(meta))
+            np.savez(path / "expected.npz", add=np.asarray(expected, dtype=np.float32))
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "submit.py"), tmp, "--compiler", str(ROOT / "compile.py")],
+                capture_output=True, text=True, timeout=360,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_changed_shape_entry_operation_and_argument_order(self):
+        n = 134
+        source = next((ROOT / "problems/p00_scalar_add").glob("*.ir.json"))
+        graph = Graph.from_dict(json.loads(source.read_text()))
+        tile = graph.nodes["add"].op.body[0]
+        body = tuple(replace(s, op="subtract") if isinstance(s, Assign) else s for s in tile.body)
+        tile = replace(tile, axes=(Axis("a0", Dim(n // 2)),), body=body)
+        x, y = (np.random.default_rng(seed).standard_normal(n).astype(np.float32) for seed in (0, 1))
+        self.check_kernel((tile,), (n,), x - y, grid=math.ceil(n / 128), reverse=True)
+
+    def test_partial_warp_reductions_and_warp_barrier(self):
+        x = np.random.default_rng(0).standard_normal(23).astype(np.float32)
+        for op, expected in (("add", x.sum()), ("maximum", x.max()), ("minimum", x.min())):
+            with self.subTest(op=op):
+                combine = (Assign("acc", op, ("acc", "other"), F32),)
+                body = (
+                    StridedLoop(Axis("j", Dim(23)), Var("i"), Literal(8, "int"), (
+                        Load("value", "x0", (Var("j"),), dtype=F32),
+                        Accum("acc", "value", op, F32),
+                    )),
+                    Sync(warp=True),
+                    WarpShuffle(("acc",), ("other",), combine, 8, F32),
+                    Cond(BinaryExpr("==", Var("i"), Literal(0, "int")), (
+                        Write("add", (), "acc", value_dtype=F32),
+                    )),
+                )
+                self.check_kernel((Tile((Axis("i", Dim(8)),), body, block_threads=8),),
+                                  (23,), np.asarray(expected), block=8)
+
+    def test_nested_loop_seeds_and_preserved_outer_accumulator(self):
+        x = np.random.default_rng(0).standard_normal(21).astype(np.float32)
+        index = BinaryExpr("+", BinaryExpr("*", Var("k"), Literal(7, "int")), Var("j"))
+        body = (
+            Init("total", 10, dtype=F32),
+            Loop(Axis("k", Dim(3)), (
+                Loop(Axis("j", Dim(7)), (
+                    Load("value", "x0", (index,), dtype=F32),
+                    Accum("subtotal", "value", "add", F32),
+                )),
+                Accum("total", "subtotal", "add", F32),
+            ), seed=False),
+            Write("add", (), "total", value_dtype=F32),
+        )
+        self.check_kernel((Tile((), body),), (21,), np.asarray(x.sum() + 10), block=1)
+
+    def test_segmented_shared_tree(self):
+        x = np.random.default_rng(0).standard_normal((8, 8)).astype(np.float32)
+        combine = (Assign("acc", "add", ("acc", "other"), F32),)
+        body = (
+            Smem("scratch", (8, 8)),
+            Load("acc", "x0", (Var("t"), Var("j")), dtype=F32),
+            Write("scratch", (Var("t"), Var("j")), "acc", value_dtype=F32),
+            Sync(),
+            TreeHalve(("scratch",), ("acc",), ("other",), combine, 8, "t", F32, inner=("j", 8)),
+            Cond(BinaryExpr("==", Var("t"), Literal(0, "int")), (
+                Write("add", (Var("j"),), "acc", value_dtype=F32),
+            )),
+        )
+        self.check_kernel((Tile((Axis("t", Dim(8)), Axis("j", Dim(8))), body),),
+                          (8, 8), x.sum(axis=0))
+
+    def test_block_scopes_do_not_clobber_outer_values(self):
+        shadow = (Let("value", Literal(99.0), F32),)
+        body = (
+            Let("value", Literal(3.0), F32),
+            Loop(Axis("j", Dim(2)), shadow),
+            Cond(Literal(1, "int"), shadow, shadow),
+            Write("add", (), "value", value_dtype=F32),
+        )
+        self.check_kernel((Tile((), body),), (1,), np.asarray(3.0), block=1)
+
+    def test_numeric_expressions_and_predicate_ternary(self):
+        condition = TernaryExpr(
+            Literal(1, "int"),
+            BinaryExpr("<", Literal(1, "int"), Literal(2, "int")),
+            BinaryExpr("<", Literal(3, "int"), Literal(2, "int")),
+        )
+        body = (
+            Let("value", BinaryExpr("+", Literal(1.5), Literal(2.5)), F32),
+            Let("index", BinaryExpr("//", Literal(1, "int"), Literal(2, "int")), "int"),
+            Cond(BinaryExpr("&&", Literal(1, "int"), condition), (
+                Write("add", (Var("index"),), "value", value_dtype=F32),
+            )),
+        )
+        self.check_kernel((Tile((), body),), (1,), np.asarray(4.0), block=1)
+
+
+if __name__ == "__main__":
+    unittest.main()
