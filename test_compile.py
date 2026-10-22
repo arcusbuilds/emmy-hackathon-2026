@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import numpy as np
@@ -16,6 +17,9 @@ from emmy.compiler.ir.axis import Axis, Dim
 from emmy.compiler.ir.expr import BinaryExpr, Literal, TernaryExpr, Var
 from emmy.compiler.ir.kernel.ir import Smem, Sync, Tile, TreeHalve, WarpShuffle
 from emmy.compiler.ir.stmt import Accum, Assign, Cond, Init, Let, Load, Loop, StridedLoop, Write
+
+from compile import compile_file
+from submit import post, RUNNER
 
 
 ROOT = Path(__file__).resolve().parent
@@ -105,6 +109,45 @@ class CompilerTests(unittest.TestCase):
 
 @unittest.skipUnless(GPU, "enable hosted GPU checks with --gpu")
 class GPUVariants(unittest.TestCase):
+    def check_problem_inputs(
+        self, problem: str, inputs: dict[str, np.ndarray], expected: dict[str, np.ndarray],
+        *, warmup: int = 0, iters: int = 1,
+    ) -> dict[str, np.ndarray]:
+        source = ROOT / "problems" / problem
+        meta = json.loads((source / "meta.json").read_text())
+        kernel, = meta["kernels"]
+        ptx = compile_file(source / (kernel["entry"] + ".ir.json"))
+        compiled = post(RUNNER, "/compile", {"ptx": ptx})
+        self.assertTrue(compiled.get("ok"), compiled)
+        args = {arg["name"]: dict(arg) for arg in kernel["args"]}
+        for name, values in inputs.items():
+            self.assertEqual(tuple(args[name]["shape"]), values.shape)
+            args[name].pop("seed", None)
+            args[name]["data"] = values.ravel().tolist()
+        request = {
+            "cubin_id": compiled["cubin_id"], "entry": kernel["entry"],
+            "grid": kernel["grid"], "block": kernel["block"],
+            "smem_bytes": kernel["smem_bytes"], "zero_outputs": kernel["zero_outputs"],
+            "args": [args[name] for name in kernel["arg_order"]],
+            "warmup": warmup, "iters": iters,
+            "max_return": sum(ref.size for ref in expected.values()),
+        }
+        for _ in range(60):
+            result = post(RUNNER, "/run", request)
+            if result.get("stage") != "busy":
+                break
+            time.sleep(2)
+        self.assertTrue(result.get("ok"), result)
+        outputs = {}
+        for name, ref in expected.items():
+            output = result["outputs"][name]
+            self.assertFalse(output["truncated"])
+            self.assertEqual(tuple(output["shape"]), ref.shape)
+            got = np.asarray(output["values"], dtype=np.float32).reshape(ref.shape)
+            np.testing.assert_allclose(got, ref, rtol=meta["rtol"], atol=meta["atol"])
+            outputs[name] = got
+        return outputs
+
     def check_kernel(self, body, shape, expected, block=64, grid=1, reverse=False):
         source = ROOT / "problems/p00_scalar_add"
         graph = Graph.from_dict(json.loads(next(source.glob("*.ir.json")).read_text()))
@@ -147,23 +190,46 @@ class GPUVariants(unittest.TestCase):
         self.check_kernel((tile,), (n,), x - y, grid=math.ceil(n / 128), reverse=True)
 
     def test_partial_warp_reductions_and_warp_barrier(self):
-        x = np.random.default_rng(0).standard_normal(23).astype(np.float32)
-        for op, expected in (("add", x.sum()), ("maximum", x.max()), ("minimum", x.min())):
-            with self.subTest(op=op):
-                combine = (Assign("acc", op, ("acc", "other"), F32),)
-                body = (
-                    StridedLoop(Axis("j", Dim(23)), Var("i"), Literal(8, "int"), (
-                        Load("value", "x0", (Var("j"),), dtype=F32),
-                        Accum("acc", "value", op, F32),
-                    )),
-                    Sync(warp=True),
-                    WarpShuffle(("acc",), ("other",), combine, 8, F32),
-                    Cond(BinaryExpr("==", Var("i"), Literal(0, "int")), (
-                        Write("add", (), "acc", value_dtype=F32),
-                    )),
-                )
-                self.check_kernel((Tile((Axis("i", Dim(8)),), body, block_threads=8),),
-                                  (23,), np.asarray(expected), block=8)
+        for extent, block in ((23, 8), (1, 8), (7, 8), (31, 32), (33, 32), (129, 32)):
+            x = np.random.default_rng(0).standard_normal(extent).astype(np.float32)
+            for op, expected in (("add", x.sum()), ("maximum", x.max()), ("minimum", x.min())):
+                with self.subTest(extent=extent, block=block, op=op):
+                    combine = (Assign("acc", op, ("acc", "other"), F32),)
+                    body = (
+                        StridedLoop(Axis("j", Dim(extent)), Var("i"), Literal(block, "int"), (
+                            Load("value", "x0", (Var("j"),), dtype=F32),
+                            Accum("acc", "value", op, F32),
+                        )),
+                        Sync(warp=True),
+                        WarpShuffle(("acc",), ("other",), combine, block, F32),
+                        Cond(BinaryExpr("==", Var("i"), Literal(0, "int")), (
+                            Write("add", (), "acc", value_dtype=F32),
+                        )),
+                    )
+                    self.check_kernel((Tile((Axis("i", Dim(block)),), body, block_threads=block),),
+                                      (extent,), np.asarray(expected), block=block)
+
+    def test_softmax_large_finite_inputs(self):
+        for alternating in (False, True):
+            with self.subTest(alternating=alternating):
+                x = np.full((64, 256), 80, dtype=np.float32)
+                if alternating:
+                    x[:, ::2] = -80
+                shifted = x.astype(np.float64) - x.max(axis=1, keepdims=True)
+                exp = np.exp(shifted)
+                expected = (exp / exp.sum(axis=1, keepdims=True)).astype(np.float32)
+                result = self.check_problem_inputs("f02_row_softmax", {"x": x}, {"softmax": expected})
+                got = result["softmax"]
+                self.assertTrue(np.isfinite(got).all())
+                self.assertEqual(got.shape, expected.shape)
+                np.testing.assert_allclose(got, expected, rtol=0.001, atol=1e-5)
+                np.testing.assert_allclose(got.sum(axis=1), 1.0, rtol=0, atol=1e-5)
+
+    def test_atomic_matmul_repeated_launches(self):
+        inputs = {"x0": np.ones((128, 256), dtype=np.float32),
+                  "x1": np.ones((256, 64), dtype=np.float32)}
+        expected = {"matmul": np.full((128, 64), 256, dtype=np.float32)}
+        self.check_problem_inputs("m02_matmul_rect", inputs, expected, warmup=2, iters=3)
 
     def test_nested_loop_seeds_and_preserved_outer_accumulator(self):
         x = np.random.default_rng(0).standard_normal(21).astype(np.float32)
