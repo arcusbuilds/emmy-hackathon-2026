@@ -65,6 +65,43 @@ class CompilerTests(unittest.TestCase):
             self.assertEqual(result.stdout, "")
             self.assertIn("meta.json", result.stderr)
 
+    def test_invalid_metadata_has_no_ptx(self):
+        source = ROOT / "problems/p00_scalar_add"
+        ir = next(source.glob("*.ir.json"))
+        for case in ("duplicate_argument", "missing_argument", "missing_entry", "duplicate_entry"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp)
+                (path / ir.name).write_bytes(ir.read_bytes())
+                meta = json.loads((source / "meta.json").read_text())
+                kernel = meta["kernels"][0]
+                if case == "duplicate_argument":
+                    kernel["arg_order"].append(kernel["arg_order"][0])
+                elif case == "missing_argument":
+                    kernel["args"].pop()
+                elif case == "missing_entry":
+                    kernel["entry"] = "different_entry"
+                else:
+                    meta["kernels"].append(kernel.copy())
+                (path / "meta.json").write_text(json.dumps(meta))
+                result = self.compile(path / ir.name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.startswith("compile.py:"), result.stderr)
+
+    def test_insufficient_dynamic_shared_memory_has_no_ptx(self):
+        source = ROOT / "problems/m01_matmul_512"
+        ir = next(source.glob("*.ir.json"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / ir.name).write_bytes(ir.read_bytes())
+            meta = json.loads((source / "meta.json").read_text())
+            meta["kernels"][0]["smem_bytes"] = 73727
+            (path / "meta.json").write_text(json.dumps(meta))
+            result = self.compile(path / ir.name)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("Shared storage requires 73728 bytes", result.stderr)
+
 
 @unittest.skipUnless(GPU, "enable hosted GPU checks with --gpu")
 class GPUVariants(unittest.TestCase):
