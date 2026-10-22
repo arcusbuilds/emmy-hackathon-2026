@@ -92,6 +92,10 @@ class Compiler:
         return result
 
     def integer(self, op, a, b):
+        if op in ("+", "-", "*") and all(re.fullmatch(r"-?\d+", str(v)) for v in (a, b)):
+            x, y = int(a), int(b)
+            value = {"+": x + y, "-": x - y, "*": x * y}[op]
+            return str((value + 2**31) % 2**32 - 2**31)
         instruction = {"+": "add.s32", "-": "sub.s32", "*": "mul.lo.s32",
                        "/": "div.s32", "//": "div.s32", "%": "rem.s32", "&": "and.b32",
                        "|": "or.b32", "^": "xor.b32", ">>": "shr.s32", "<<": "shl.b32"}[op]
@@ -196,17 +200,46 @@ class Compiler:
             elif ty == "s32" and op == "multiply":
                 ins += ".lo"
             self.emit(f"{ins}.{ty} {result}, {', '.join(operands)};")
-        elif ty == "f32" and op in ("exp", "sqrt", "reciprocal", "relu"):
+        elif ty == "f32" and op in ("exp", "exp_fast", "exp2", "log", "log2", "log10",
+                                    "sqrt", "rsqrt", "reciprocal", "relu", "tanh", "sigmoid", "silu"):
             a, = operands
-            if op == "exp":
+            one = literal(1, ty)
+            if op in ("exp", "exp_fast"):
                 exponent = self.instr("mul.rn.f32", a, literal(math.log2(math.e), ty), ty=ty)
                 self.emit(f"ex2.approx.f32 {result}, {exponent};")
+            elif op == "exp2":
+                self.emit(f"ex2.approx.f32 {result}, {a};")
+            elif op in ("log", "log2", "log10"):
+                logarithm = self.instr("lg2.approx.f32", a, ty=ty)
+                factor = {"log": math.log(2), "log2": 1, "log10": math.log10(2)}[op]
+                self.emit(f"mul.rn.f32 {result}, {logarithm}, {literal(factor, ty)};")
             elif op == "sqrt":
                 self.emit(f"sqrt.rn.f32 {result}, {a};")
+            elif op == "rsqrt":
+                root = self.instr("sqrt.rn.f32", a, ty=ty)
+                self.emit(f"div.rn.f32 {result}, {one}, {root};")
             elif op == "reciprocal":
-                self.emit(f"div.rn.f32 {result}, {literal(1, ty)}, {a};")
-            else:
+                self.emit(f"div.rn.f32 {result}, {one}, {a};")
+            elif op == "relu":
                 self.emit(f"max.f32 {result}, {a}, {literal(0, ty)};")
+            else:
+                # Exponentiate a nonpositive argument to avoid overflow in saturated activations.
+                magnitude = self.instr("abs.f32", a, ty=ty)
+                factor = -math.log2(math.e) * (2 if op == "tanh" else 1)
+                exponent = self.instr("mul.rn.f32", magnitude, literal(factor, ty), ty=ty)
+                exponential = self.instr("ex2.approx.f32", exponent, ty=ty)
+                denominator = self.instr("add.rn.f32", one, exponential, ty=ty)
+                if op == "tanh":
+                    numerator = self.instr("sub.rn.f32", one, exponential, ty=ty)
+                    quotient = self.instr("div.rn.f32", numerator, denominator, ty=ty)
+                    self.emit(f"copysign.f32 {result}, {a}, {quotient};")
+                else:
+                    positive = self.instr("setp.ge.f32", a, literal(0, ty), ty="pred")
+                    numerator = self.instr("selp.f32", one, exponential, positive, ty=ty)
+                    sigmoid = self.instr("div.rn.f32", numerator, denominator, ty=ty)
+                    instruction = "mul.rn.f32" if op == "silu" else "mov.f32"
+                    suffix = f", {a}" if op == "silu" else ""
+                    self.emit(f"{instruction} {result}, {sigmoid}{suffix};")
         else:
             raise NotImplementedError(f"Unsupported operation: {op} ({ty})")
 
@@ -236,6 +269,20 @@ class Compiler:
             end = self.expr(statement.end)[0] if statement.end is not None else str(statement.axis.extent.as_static())
         else:
             start, step, end = "0", "1", str(statement.axis.extent.as_static())
+        children = list(walk(statement.body))
+        if (statement.unroll and len(children) <= 32
+                and not any(isinstance(child, (Loop, StridedLoop)) for child in children)
+                and all(re.fullmatch(r"-?\d+", str(v)) for v in (start, step, end))
+                and int(step) > 0):
+            iterations = range(int(start), int(end), int(step))
+            if len(iterations) <= 64:
+                seeded = self.values.copy()
+                for coordinate in iterations:
+                    self.values = seeded.copy()
+                    self.values[statement.axis.name] = (str(coordinate), "s32")
+                    self.body(statement.body)
+                self.values = {**outer, **carried}
+                return
         iv = self.reg("s32")
         self.values[statement.axis.name] = (iv, "s32")
         self.emit(f"mov.s32 {iv}, {start};")

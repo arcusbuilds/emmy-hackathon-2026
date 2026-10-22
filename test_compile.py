@@ -18,7 +18,7 @@ from emmy.compiler.ir.expr import BinaryExpr, Literal, TernaryExpr, Var
 from emmy.compiler.ir.kernel.ir import Smem, Sync, Tile, TreeHalve, WarpShuffle
 from emmy.compiler.ir.stmt import Accum, Assign, Cond, Init, Let, Load, Loop, StridedLoop, Write
 
-from compile import compile_file
+from compile import Compiler, compile_file
 from submit import post, RUNNER
 
 
@@ -29,6 +29,28 @@ if GPU:
 
 
 class CompilerTests(unittest.TestCase):
+    def emitter(self):
+        source = next((ROOT / "problems/p00_scalar_add").glob("*.ir.json"))
+        graph = Graph.from_dict(json.loads(source.read_text()))
+        return Compiler(graph, graph.nodes["add"].op, {})
+
+    def test_constant_index_arithmetic_wraps_signed_32_bits(self):
+        compiler = self.emitter()
+        self.assertEqual(compiler.integer("+", "2147483647", 1), "-2147483648")
+        self.assertEqual(compiler.integer("*", "1073741824", 4), "0")
+        self.assertEqual(compiler.integer("-", "-2147483648", 1), "2147483647")
+
+    def test_unrolling_is_bounded_to_small_leaf_loops(self):
+        leaf = (Let("value", Literal(3.0), F32),)
+        for extent, body, expanded in ((8, leaf, True), (65, leaf, False),
+                                      (4, (Loop(Axis("j", Dim(8)), leaf),), False)):
+            with self.subTest(extent=extent, nested=body != leaf):
+                compiler = self.emitter()
+                compiler.loop(Loop(Axis("i", Dim(extent)), body, unroll=True))
+                ptx = "\n".join(compiler.lines)
+                self.assertEqual("bra " not in ptx, expanded)
+                self.assertLess(len(ptx), 10000)
+
     def compile(self, path):
         return subprocess.run(
             [sys.executable, str(ROOT / "compile.py"), str(path)],
@@ -148,7 +170,7 @@ class GPUVariants(unittest.TestCase):
             outputs[name] = got
         return outputs
 
-    def check_kernel(self, body, shape, expected, block=64, grid=1, reverse=False):
+    def check_kernel(self, body, shape, expected, block=64, grid=1, reverse=False, inputs=None):
         source = ROOT / "problems/p00_scalar_add"
         graph = Graph.from_dict(json.loads(next(source.glob("*.ir.json")).read_text()))
         for name in ("x0", "x1", "add"):
@@ -165,6 +187,9 @@ class GPUVariants(unittest.TestCase):
         kernel.update(entry="unseen_kernel", block=[block, 1, 1], grid=[grid, 1, 1])
         for arg in kernel["args"]:
             arg["shape"] = list(expected.shape if arg["name"] == "add" else shape)
+            if inputs is not None and arg["name"] in inputs:
+                arg.pop("seed", None)
+                arg["data"] = inputs[arg["name"]].ravel().tolist()
         if reverse:
             kernel["args"].reverse()
             kernel["arg_order"].reverse()
@@ -231,6 +256,27 @@ class GPUVariants(unittest.TestCase):
         expected = {"matmul": np.full((128, 64), 256, dtype=np.float32)}
         self.check_problem_inputs("m02_matmul_rect", inputs, expected, warmup=2, iters=3)
 
+    def test_common_elementwise_variants(self):
+        signed = np.array([-80, -10, -1, -1e-6, 0, 1e-6, 1, 10, 80], dtype=np.float32)
+        positive = np.array([1e-6, 0.1, 0.5, 1, 2, 10, 80], dtype=np.float32)
+        cases = (
+            ("exp_fast", signed, np.exp), ("exp2", signed, np.exp2),
+            ("log", positive, np.log), ("log2", positive, np.log2),
+            ("log10", positive, np.log10), ("rsqrt", positive, lambda x: 1 / np.sqrt(x)),
+            ("tanh", signed, np.tanh),
+            ("sigmoid", signed, lambda x: 1 / (1 + np.exp(-x))),
+            ("silu", signed, lambda x: x / (1 + np.exp(-x))),
+        )
+        for op, x, reference in cases:
+            with self.subTest(op=op):
+                body = (
+                    Load("x", "x0", (Var("i"),), dtype=F32),
+                    Assign("y", op, ("x",), F32),
+                    Write("add", (Var("i"),), "y", value_dtype=F32),
+                )
+                self.check_kernel((Tile((Axis("i", Dim(x.size)),), body),), x.shape,
+                                  reference(x.astype(np.float64)).astype(np.float32), inputs={"x0": x})
+
     def test_nested_loop_seeds_and_preserved_outer_accumulator(self):
         x = np.random.default_rng(0).standard_normal(21).astype(np.float32)
         index = BinaryExpr("+", BinaryExpr("*", Var("k"), Literal(7, "int")), Var("j"))
@@ -240,12 +286,26 @@ class GPUVariants(unittest.TestCase):
                 Loop(Axis("j", Dim(7)), (
                     Load("value", "x0", (index,), dtype=F32),
                     Accum("subtotal", "value", "add", F32),
-                )),
+                ), unroll=True),
                 Accum("total", "subtotal", "add", F32),
-            ), seed=False),
+            ), seed=False, unroll=True),
             Write("add", (), "total", value_dtype=F32),
         )
         self.check_kernel((Tile((), body),), (21,), np.asarray(x.sum() + 10), block=1)
+
+    def test_unrolled_strided_loop_preserves_seed_and_outer_binding(self):
+        x = np.arange(11, dtype=np.float32)
+        body = (
+            Init("total", 10, dtype=F32),
+            Let("value", Literal(3.0), F32),
+            StridedLoop(Axis("j", Dim(11)), Literal(1, "int"), Literal(3, "int"), (
+                Load("value", "x0", (Var("j"),), dtype=F32),
+                Accum("total", "value", "add", F32),
+            ), end=Literal(10, "int"), seed=False, unroll=True),
+            Assign("result", "add", ("total", "value"), F32),
+            Write("add", (), "result", value_dtype=F32),
+        )
+        self.check_kernel((Tile((), body),), x.shape, np.asarray(25.0), block=1, inputs={"x0": x})
 
     def test_segmented_shared_tree(self):
         x = np.random.default_rng(0).standard_normal((8, 8)).astype(np.float32)
