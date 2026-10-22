@@ -464,6 +464,8 @@ class Compiler:
         if len(order) != len(set(order)):
             raise ValueError("Duplicate parameter in arg_order")
         args = {arg["name"]: arg for arg in self.meta["args"]}
+        if len(args) != len(self.meta["args"]):
+            raise ValueError("Duplicate argument descriptor")
         if set(order) != set(args):
             raise ValueError("arg_order does not match metadata args")
         params = []
@@ -473,6 +475,13 @@ class Compiler:
                 raise NotImplementedError("Runtime scalar parameters are not used by the challenge")
             if name not in self.shapes:
                 raise ValueError(f"Unknown parameter {name}")
+            shape = tuple(args[name]["shape"])
+            # The runner represents some rank-zero outputs as one-element buffers.
+            scalar_buffer = not self.shapes[name] and shape == (1,)
+            if shape != self.shapes[name] and not scalar_buffer:
+                raise ValueError(f"Metadata shape does not match IR for {name}")
+            if dtype(args[name]["dtype"]) != self.types[name]:
+                raise ValueError(f"Metadata dtype does not match IR for {name}")
             params.append(f"    .param .u64 param_{name}")
             reg = self.instr("ld.param.u64", f"[param_{name}]", ty="u64")
             ptr = self.instr("cvta.to.global.u64", reg, ty="u64")

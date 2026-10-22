@@ -94,7 +94,8 @@ class CompilerTests(unittest.TestCase):
     def test_invalid_metadata_has_no_ptx(self):
         source = ROOT / "problems/p00_scalar_add"
         ir = next(source.glob("*.ir.json"))
-        for case in ("duplicate_argument", "missing_argument", "missing_entry", "duplicate_entry"):
+        for case in ("duplicate_argument", "missing_argument", "missing_entry", "duplicate_entry",
+                     "duplicate_descriptor", "wrong_shape", "wrong_dtype"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp)
                 (path / ir.name).write_bytes(ir.read_bytes())
@@ -106,8 +107,14 @@ class CompilerTests(unittest.TestCase):
                     kernel["args"].pop()
                 elif case == "missing_entry":
                     kernel["entry"] = "different_entry"
-                else:
+                elif case == "duplicate_entry":
                     meta["kernels"].append(kernel.copy())
+                elif case == "duplicate_descriptor":
+                    kernel["args"].append(kernel["args"][0].copy())
+                elif case == "wrong_shape":
+                    kernel["args"][0]["shape"] = [1]
+                else:
+                    kernel["args"][0]["dtype"] = "i32"
                 (path / "meta.json").write_text(json.dumps(meta))
                 result = self.compile(path / ir.name)
                 self.assertNotEqual(result.returncode, 0)
