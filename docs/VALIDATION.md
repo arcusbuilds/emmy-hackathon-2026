@@ -1,0 +1,189 @@
+# Compiler validation
+
+Verified on October 22, 2026 against code/test commit `12f65ef`.
+The report and walkthrough are documentation-only additions after that commit.
+Raw results are retained in [validation-results.json](validation-results.json).
+
+## Environment
+
+| Component | Observed value |
+| --- | --- |
+| Host | Windows 11, build 26200 |
+| Python | 3.12.13 |
+| emmy-ml | 0.3.11 |
+| NumPy | 2.5.4 |
+| requests | 2.34.2 |
+| PTX emitted | Version 8.0, target sm_89 |
+| Hosted GPU | NVIDIA GeForce RTX 5090, sm_120 |
+| Runner default assembly target | sm_120 |
+| Runner health | `ok`, `arch_ok`, `can_compile`, `can_run`: all true |
+| Runner assembler | `/usr/local/cuda/bin/ptxas` |
+| Health checked | 2026-10-22 09:03:20 UTC |
+
+## Results
+
+- Public correctness: **15/15 problems passed** through the organizer's `submit.py`,
+  using the original launch descriptors and tolerances.
+- Test suite: **17 test methods passed**, zero skips with `--gpu`, in 119.414 seconds.
+  Seven methods are local checks; ten methods perform **36 synthetic GPU cases**.
+- Synthetic cases: 18 sum/min/max reductions across six extent/block combinations;
+  five cases for scopes, changed shape/argument order, loop seeds, expressions,
+  and segmented shared reductions; two softmax input patterns; one repeated atomic matmul;
+  nine math/activation operations; and one unrolled strided-loop scope/seed check.
+- Math references cover exp_fast, exp2, log/log2/log10, rsqrt, tanh, sigmoid,
+  and silu using float64 NumPy references cast to float32. Inputs include small
+  magnitudes, zero where defined, and activation saturation at -80 and 80.
+- Bounded unrolling tests preserve nested accumulator seeds and outer bindings,
+  keep large/nested loops compact, and check signed 32-bit constant wraparound.
+- Rejection checks cover missing metadata, duplicate or missing parameters,
+  duplicate argument descriptors, descriptor shapes/dtypes inconsistent with IR,
+  missing or duplicate entry matches, and a 73,727-byte launch allocation for a
+  kernel requiring 73,728 bytes. Rejection must leave stdout empty.
+- Softmax tested all-80 rows and alternating -80/80 columns. Results were finite,
+  matched a stable float64 reference within fixture tolerances, and row sums were
+  within `1e-5` of one.
+- Split-K matmul of all-one inputs returned 256 in every output after two warmups
+  and three timed launches with `zero_outputs` preserved.
+- Python byte compilation, `uv pip check` (41 compatible packages), and Git
+  whitespace checks passed. All five implementation/test commits use the
+  configured GitHub noreply address for both author and committer.
+
+Each compilation time below is one fresh Python subprocess invocation, including
+interpreter startup and imports. Measurements were taken on the host above while
+other validation was active. They are observations, not a controlled benchmark.
+
+| Public problem | Maximum absolute error | Compile seconds |
+| --- | ---: | ---: |
+| a01_attention | 6.557e-07 | 0.964 |
+| a02_attention_128 | 4.768e-07 | 0.794 |
+| f01_rmsnorm | 1.907e-06 | 0.773 |
+| f02_row_softmax | 7.451e-09 | 0.894 |
+| f03_l2norm | 1.490e-08 | 0.798 |
+| m01_matmul_512 | 8.774e-05 | 0.930 |
+| m02_matmul_rect | 1.144e-05 | 0.897 |
+| p00_scalar_add | 0.000e+00 | 0.826 |
+| p01_vector_add | 0.000e+00 | 0.887 |
+| p02_scale_shift | 0.000e+00 | 0.874 |
+| p03_relu_mul | 0.000e+00 | 0.825 |
+| r01_array_sum | 3.815e-06 | 0.866 |
+| r02_big_sum | 1.526e-05 | 0.795 |
+| r03_mean | 9.313e-10 | 0.857 |
+| r04_row_sum | 5.722e-06 | 0.847 |
+
+## Paired optimization measurements
+
+Baseline PTX was saved from `20e3782` before the optimization; candidate PTX is
+from `2c342c0`; the metadata-only fix in `12f65ef` emits byte-identical PTX
+for all 15 public kernels. Both variants used original inputs, argument order, geometry,
+shared memory, tolerances, and `zero_outputs`. Each measurement used five
+warmups and 50 timed launches. Four rounds alternated baseline/candidate order
+(AB, BA, AB, BA); the table reports the median of the four runner medians.
+Every returned output in every round was checked against `expected.npz`.
+
+| Kernel | Baseline microseconds | Candidate microseconds | Baseline / candidate |
+| --- | ---: | ---: | ---: |
+| m01_matmul_512 | 103.024 | 68.288 | 1.509x |
+| m02_matmul_rect | 5.040 | 5.024 | 1.003x |
+| a01_attention | 121.456 | 121.440 | 1.000x |
+| a02_attention_128 | 68.192 | 68.184 | 1.000x |
+
+The large matmul's maximum absolute error remained `8.774e-05`; its PTX grew
+from 14,983 to 156,673 characters and registers from 36 to 40. Its candidate
+compile request, including network and assembly, completed in 1.70 seconds.
+All outputs remained below the runner's two-million-character PTX limit.
+The other three timing changes are too small to call improvements. Attention
+PTX was unchanged. No clock locking was available, so these measurements
+support retaining this optimization, not a claim about contest ranking.
+
+To repeat the comparison, save PTX generated by each revision, compile both
+with `/compile`, and call `/run` using the protocol above; see [API.md](API.md).
+The raw artifact retains all eight timings per kernel, register counts, PTX
+sizes and output errors.
+
+## Reproduce
+
+Run from the repository root with the existing Python 3.12 environment:
+
+```powershell
+.venv/Scripts/python test_compile.py --gpu -v
+uv pip check --python .venv/Scripts/python.exe
+.venv/Scripts/python -m py_compile compile.py test_compile.py
+git diff --check
+
+$failedProblems = @()
+Get-ChildItem -LiteralPath problems -Directory | ForEach-Object {
+    if (Test-Path -LiteralPath (Join-Path $_.FullName 'meta.json')) {
+        & .venv/Scripts/python submit.py $_.FullName --compiler compile.py
+        if ($LASTEXITCODE -ne 0) { $failedProblems += $_.Name }
+    }
+}
+if ($failedProblems.Count) { throw ($failedProblems -join ', ') }
+```
+
+For another environment, install `requirements.txt` with Python 3.12 or newer
+and substitute that interpreter for `.venv/Scripts/python`. GPU tests require
+access to the hosted runner. Without `--gpu`, GPU methods are skipped and must
+not be reported as passing GPU checks.
+
+To reproduce the compilation timing method:
+
+```python
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+for ir in sorted(Path("problems").glob("*/*.ir.json")):
+    start = time.perf_counter()
+    subprocess.run([sys.executable, "compile.py", str(ir)],
+                   capture_output=True, check=True, timeout=30)
+    print(ir.parent.name, time.perf_counter() - start)
+```
+
+## Limits
+
+The hidden evaluation set was unavailable. These results establish correctness
+for the tested inputs, not every possible IR or numerical distribution. Supported
+dtypes and operations remain those documented in the README and compiler;
+unsupported lowering fails explicitly. The runner assembled for its default
+sm_120 GPU; execution on physical sm_89 hardware was not tested. GPU latency is
+indicative because the runner does not lock clocks.
+
+No publication, contest submission, or user video recording is established by
+this report.
+
+## Review and execution decisions
+
+A fresh whole-branch review found one important issue: metadata argument
+descriptors could disagree with the typed IR. Three CLI regressions first
+reproduced successful compilation of duplicate descriptors, a too-small buffer,
+and an incorrect dtype. The public fixtures also pin compatibility between
+rank-zero IR outputs and one-element runner buffers. The fix validates descriptor uniqueness, shape, and
+normalized dtype and rejects all three without emitting PTX. No other critical,
+important, or minor finding was reported. The final suite was rerun after the fix.
+
+Execution decisions made during this work:
+
+- Kept the user's existing task branch and checkout instead of creating a worktree;
+  checked status before commits to avoid including unrelated files.
+- Used temporary scratch files for test evidence while retaining the existing
+  spreadsheet as the sole work inventory. Final evidence is saved with this report.
+- Preserved the original 23-element/eight-thread reduction case alongside five
+  additional boundary pairs, costing three extra runner calls.
+- Reused one unchanged-code suite result across the original testing/reporting
+  tasks. Production changes and the review fix received fresh full verification.
+- Extended the original validation-only plan when the user requested a stronger
+  competitive entry. The additional operations and optimization cost more local
+  work and runner checks; their results are reported separately from baseline.
+
+Review boundaries and their consequences:
+
+- Hidden correctness and ranking remain unknown; public results cannot guarantee
+  first prize. Performance claims are confined to the measured workloads.
+- Activation checks cover finite inputs; NaN/infinity behavior is not established.
+- Unsupported dtypes, starred operations, swizzles, and auxiliary threads remain
+  explicit errors. A hidden input needing an unsupported path would fail.
+- Documentation was refreshed by the author after review and checked against the
+  retained results; the code reviewer did not independently certify the final prose.
+- Publication and recording readiness were excluded by the user's instruction.
+  No source was pushed, no PR/comment posted, and no contest form submitted.

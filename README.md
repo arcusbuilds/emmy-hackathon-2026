@@ -25,6 +25,9 @@ with a bounds guard for excess threads. Contiguous vector loads and stores are
 lowered as scalar accesses. Loops seed their immediate accumulators at entry;
 `seed=False` preserves an accumulator across nested loops. Local definitions get
 fresh registers so a nested scope cannot overwrite an outer value.
+Small leaf loops marked `unroll` expand up to 64 iterations and 32 body statements;
+larger or nested loops retain runtime control flow. Constant index addition,
+subtraction, and multiplication preserve signed 32-bit wraparound.
 
 Reductions emit XOR warp shuffles, then shared-memory tree combines where needed.
 Every component is shuffled before the supplied combine program runs, preserving
@@ -39,12 +42,18 @@ on October 22, 2026. The additional GPU tests change shapes, entry names,
 operations and argument order, and exercise partial warps, nested accumulator
 seeds, lexical scopes, expressions, and segmented shared reductions.
 
+See [validation results and reproduction commands](docs/VALIDATION.md) for the
+expanded GPU suite, measured matmul improvement, and reproduction commands.
+The [walkthrough outline](docs/WALKTHROUGH.md) explains the implementation.
+
 The hidden evaluation set has not been tested. Scalar arithmetic supports f32
 and i32, with the operations listed in `Compiler.compute`; other dtypes or
 operations fail explicitly. Tensor cores, TMA, serial launch axes, auxiliary
 producer threads and swizzled shared-memory copies are not implemented.
-Raster ordering and loop-unroll hints are omitted; they affect performance,
-not the covered iteration space. Correctness is prioritized over kernel speed.
+Raster ordering is omitted; it affects locality, not the covered iteration space.
+Math operations include exp/exp2, logarithms, square root/reciprocal square root,
+and stable finite-input tanh/sigmoid/silu compositions. Correctness is prioritized
+over kernel speed. Nothing has been published or submitted for this implementation.
 
 The original challenge instructions follow.
 

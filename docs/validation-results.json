@@ -1,0 +1,326 @@
+{
+  "code_commit": "12f65ef5ce18b13ffb248d790bc59eea3462b0fa",
+  "test_command": ".venv/Scripts/python test_compile.py --gpu -v",
+  "test_output": "test_constant_index_arithmetic_wraps_signed_32_bits (__main__.CompilerTests.test_constant_index_arithmetic_wraps_signed_32_bits) ... ok\ntest_every_public_kernel_compiles (__main__.CompilerTests.test_every_public_kernel_compiles) ... ok\ntest_insufficient_dynamic_shared_memory_has_no_ptx (__main__.CompilerTests.test_insufficient_dynamic_shared_memory_has_no_ptx) ... ok\ntest_invalid_metadata_has_no_ptx (__main__.CompilerTests.test_invalid_metadata_has_no_ptx) ... ok\ntest_metadata_parameter_order_is_authoritative (__main__.CompilerTests.test_metadata_parameter_order_is_authoritative) ... ok\ntest_missing_metadata_fails_without_partial_ptx (__main__.CompilerTests.test_missing_metadata_fails_without_partial_ptx) ... ok\ntest_unrolling_is_bounded_to_small_leaf_loops (__main__.CompilerTests.test_unrolling_is_bounded_to_small_leaf_loops) ... ok\ntest_atomic_matmul_repeated_launches (__main__.GPUVariants.test_atomic_matmul_repeated_launches) ... ok\ntest_block_scopes_do_not_clobber_outer_values (__main__.GPUVariants.test_block_scopes_do_not_clobber_outer_values) ... ok\ntest_changed_shape_entry_operation_and_argument_order (__main__.GPUVariants.test_changed_shape_entry_operation_and_argument_order) ... ok\ntest_common_elementwise_variants (__main__.GPUVariants.test_common_elementwise_variants) ... ok\ntest_nested_loop_seeds_and_preserved_outer_accumulator (__main__.GPUVariants.test_nested_loop_seeds_and_preserved_outer_accumulator) ... ok\ntest_numeric_expressions_and_predicate_ternary (__main__.GPUVariants.test_numeric_expressions_and_predicate_ternary) ... ok\ntest_partial_warp_reductions_and_warp_barrier (__main__.GPUVariants.test_partial_warp_reductions_and_warp_barrier) ... ok\ntest_segmented_shared_tree (__main__.GPUVariants.test_segmented_shared_tree) ... ok\ntest_softmax_large_finite_inputs (__main__.GPUVariants.test_softmax_large_finite_inputs) ... ok\ntest_unrolled_strided_loop_preserves_seed_and_outer_binding (__main__.GPUVariants.test_unrolled_strided_loop_preserves_seed_and_outer_binding) ... ok\n\n----------------------------------------------------------------------\nRan 17 tests in 119.414s\n\nOK\n",
+  "environment": {
+    "checked_utc": "2026-10-22T09:03:20.267399+00:00",
+    "python": "3.12.13",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "packages": {
+      "emmy-ml": "0.3.11",
+      "numpy": "2.5.4",
+      "requests": "2.34.2"
+    },
+    "runner": {
+      "ok": true,
+      "arch_ok": true,
+      "ptxas": "/usr/local/cuda/bin/ptxas",
+      "default_arch": "sm_120",
+      "cache_dir": "/home/riftuser/.cache/ptxserver",
+      "can_compile": true,
+      "can_run": true,
+      "gpu": "NVIDIA GeForce RTX 5090 (compute capability 12.0, sm_120)"
+    }
+  },
+  "public_results": [
+    {
+      "problem": "a01_attention",
+      "exit_code": 0,
+      "output": "[k_matmul_softmax_reduce_b55365] 128 registers\n[k_matmul_softmax_reduce_b55365] PASS  matmul_1: max abs err 6.557e-07  (132.832 us)\n"
+    },
+    {
+      "problem": "a02_attention_128",
+      "exit_code": 0,
+      "output": "[k_matmul_softmax_reduce_6f0029] 56 registers\n[k_matmul_softmax_reduce_6f0029] PASS  matmul_1: max abs err 4.768e-07  (80.32 us)\n"
+    },
+    {
+      "problem": "f01_rmsnorm",
+      "exit_code": 0,
+      "output": "[k_mean_cbd1de] 21 registers\n[k_mean_cbd1de] PASS  mul_1: max abs err 1.907e-06  (16.736 us)\n"
+    },
+    {
+      "problem": "f02_row_softmax",
+      "exit_code": 0,
+      "output": "[k_softmax_05263d] 21 registers\n[k_softmax_05263d] PASS  softmax: max abs err 7.451e-09  (16.704 us)\n"
+    },
+    {
+      "problem": "f03_l2norm",
+      "exit_code": 0,
+      "output": "[k_div_reduce] 20 registers\n[k_div_reduce] PASS  div: max abs err 1.490e-08  (16.64 us)\n"
+    },
+    {
+      "problem": "m01_matmul_512",
+      "exit_code": 0,
+      "output": "[k_matmul_2967be] 40 registers\n[k_matmul_2967be] PASS  matmul: max abs err 8.774e-05  (81.376 us)\n"
+    },
+    {
+      "problem": "m02_matmul_rect",
+      "exit_code": 0,
+      "output": "[k_matmul] 31 registers\n[k_matmul] PASS  matmul: max abs err 1.144e-05  (21.12 us)\n"
+    },
+    {
+      "problem": "p00_scalar_add",
+      "exit_code": 0,
+      "output": "[k_add_pointwise] 22 registers\n[k_add_pointwise] PASS  add: max abs err 0.000e+00  (24.192 us)\n"
+    },
+    {
+      "problem": "p01_vector_add",
+      "exit_code": 0,
+      "output": "[k_add_pointwise] 22 registers\n[k_add_pointwise] PASS  add: max abs err 0.000e+00  (23.584 us)\n"
+    },
+    {
+      "problem": "p02_scale_shift",
+      "exit_code": 0,
+      "output": "[k_add_pointwise] 30 registers\n[k_add_pointwise] PASS  add: max abs err 0.000e+00  (24.32 us)\n"
+    },
+    {
+      "problem": "p03_relu_mul",
+      "exit_code": 0,
+      "output": "[k_mul_pointwise] 24 registers\n[k_mul_pointwise] PASS  mul: max abs err 0.000e+00  (16.288 us)\n"
+    },
+    {
+      "problem": "r01_array_sum",
+      "exit_code": 0,
+      "output": "[k_sum_1_reduce] 19 registers\n[k_sum_1_reduce] PASS  sum_1: max abs err 3.815e-06  (23.936 us)\n"
+    },
+    {
+      "problem": "r02_big_sum",
+      "exit_code": 0,
+      "output": "[k_sum_1_reduce] 19 registers\n[k_sum_1_reduce] PASS  sum_1: max abs err 1.526e-05  (42.688 us)\n"
+    },
+    {
+      "problem": "r03_mean",
+      "exit_code": 0,
+      "output": "[k_mean_ffcca3] 19 registers\n[k_mean_ffcca3] PASS  mean: max abs err 9.313e-10  (32.608 us)\n"
+    },
+    {
+      "problem": "r04_row_sum",
+      "exit_code": 0,
+      "output": "[k_sum_1_reduce] 20 registers\n[k_sum_1_reduce] PASS  sum_1: max abs err 5.722e-06  (36.768 us)\n"
+    }
+  ],
+  "compile_times": [
+    {
+      "problem": "a01_attention",
+      "seconds": 0.964146400016034,
+      "ptx_chars": 13269
+    },
+    {
+      "problem": "a02_attention_128",
+      "seconds": 0.7944381999841426,
+      "ptx_chars": 3375
+    },
+    {
+      "problem": "f01_rmsnorm",
+      "seconds": 0.773353099997621,
+      "ptx_chars": 4293
+    },
+    {
+      "problem": "f02_row_softmax",
+      "seconds": 0.8944775999989361,
+      "ptx_chars": 7491
+    },
+    {
+      "problem": "f03_l2norm",
+      "seconds": 0.7979696000111289,
+      "ptx_chars": 3535
+    },
+    {
+      "problem": "m01_matmul_512",
+      "seconds": 0.9296387000067625,
+      "ptx_chars": 156673
+    },
+    {
+      "problem": "m02_matmul_rect",
+      "seconds": 0.8973238999897148,
+      "ptx_chars": 12951
+    },
+    {
+      "problem": "p00_scalar_add",
+      "seconds": 0.8256570000085048,
+      "ptx_chars": 1682
+    },
+    {
+      "problem": "p01_vector_add",
+      "seconds": 0.8874628999910783,
+      "ptx_chars": 1684
+    },
+    {
+      "problem": "p02_scale_shift",
+      "seconds": 0.8737339999934193,
+      "ptx_chars": 3003
+    },
+    {
+      "problem": "p03_relu_mul",
+      "seconds": 0.82544479999342,
+      "ptx_chars": 2751
+    },
+    {
+      "problem": "r01_array_sum",
+      "seconds": 0.8659862999920733,
+      "ptx_chars": 3014
+    },
+    {
+      "problem": "r02_big_sum",
+      "seconds": 0.7952940000104718,
+      "ptx_chars": 3015
+    },
+    {
+      "problem": "r03_mean",
+      "seconds": 0.8571874999906868,
+      "ptx_chars": 3271
+    },
+    {
+      "problem": "r04_row_sum",
+      "seconds": 0.8466306999907829,
+      "ptx_chars": 3135
+    }
+  ],
+  "paired_benchmark": [
+    {
+      "problem": "m01_matmul_512",
+      "lower_seconds": 0.040230600017821416,
+      "variants": {
+        "baseline": {
+          "ptx_chars": 14983,
+          "registers": {
+            "k_matmul_2967be": 36
+          },
+          "compile_request_seconds": 0.8184650000184774,
+          "median_us": [
+            103.008,
+            103.04,
+            103.04,
+            103.008
+          ],
+          "max_abs_error": 8.7738037109375e-05
+        },
+        "candidate": {
+          "ptx_chars": 156673,
+          "registers": {
+            "k_matmul_2967be": 40
+          },
+          "compile_request_seconds": 1.6982183999789413,
+          "median_us": [
+            68.32,
+            68.288,
+            68.288,
+            68.288
+          ],
+          "max_abs_error": 8.7738037109375e-05
+        }
+      },
+      "speedup": 1.5086691658856608
+    },
+    {
+      "problem": "m02_matmul_rect",
+      "lower_seconds": 0.009247800015145913,
+      "variants": {
+        "baseline": {
+          "ptx_chars": 5152,
+          "registers": {
+            "k_matmul": 31
+          },
+          "compile_request_seconds": 0.6208428000099957,
+          "median_us": [
+            5.056,
+            5.072,
+            5.024,
+            4.992
+          ],
+          "max_abs_error": 1.52587890625e-05
+        },
+        "candidate": {
+          "ptx_chars": 12951,
+          "registers": {
+            "k_matmul": 31
+          },
+          "compile_request_seconds": 0.8745165000145789,
+          "median_us": [
+            5.088,
+            5.024,
+            5.024,
+            5.024
+          ],
+          "max_abs_error": 1.52587890625e-05
+        }
+      },
+      "speedup": 1.0031847133757963
+    },
+    {
+      "problem": "a01_attention",
+      "lower_seconds": 0.014822900004219264,
+      "variants": {
+        "baseline": {
+          "ptx_chars": 13269,
+          "registers": {
+            "k_matmul_softmax_reduce_b55365": 128
+          },
+          "compile_request_seconds": 0.8160786000080407,
+          "median_us": [
+            121.472,
+            121.472,
+            121.44,
+            121.44
+          ],
+          "max_abs_error": 6.556510925292969e-07
+        },
+        "candidate": {
+          "ptx_chars": 13269,
+          "registers": {
+            "k_matmul_softmax_reduce_b55365": 128
+          },
+          "compile_request_seconds": 0.8185661000024993,
+          "median_us": [
+            121.44,
+            121.44,
+            121.44,
+            121.472
+          ],
+          "max_abs_error": 6.556510925292969e-07
+        }
+      },
+      "speedup": 1.0001317523056652
+    },
+    {
+      "problem": "a02_attention_128",
+      "lower_seconds": 0.005349699989892542,
+      "variants": {
+        "baseline": {
+          "ptx_chars": 3375,
+          "registers": {
+            "k_matmul_softmax_reduce_6f0029": 56
+          },
+          "compile_request_seconds": 0.5851149000227451,
+          "median_us": [
+            68.224,
+            68.192,
+            68.192,
+            68.192
+          ],
+          "max_abs_error": 4.76837158203125e-07
+        },
+        "candidate": {
+          "ptx_chars": 3375,
+          "registers": {
+            "k_matmul_softmax_reduce_6f0029": 56
+          },
+          "compile_request_seconds": 0.5166280999837909,
+          "median_us": [
+            68.176,
+            68.224,
+            68.192,
+            68.128
+          ],
+          "max_abs_error": 4.76837158203125e-07
+        }
+      },
+      "speedup": 1.0001173295787869
+    }
+  ],
+  "ptx_equivalence": {
+    "baseline_commit": "2c342c0",
+    "validated_commit": "12f65ef5ce18b13ffb248d790bc59eea3462b0fa",
+    "identical_public_kernels": 15
+  }
+}
