@@ -1,0 +1,41 @@
+// Hand-written PTX for problems/p00_scalar_add. Goal: learn the target before writing compile.py.
+// Test: .venv/Scripts/python submit.py p00_scalar_add hand/p00.ptx
+.version 8.0
+.target sm_89
+.address_size 64
+
+.visible .entry k_add_pointwise(.param .u64 x0, .param .u64 x1, .param .u64 add)
+{
+    .reg .pred %p<2>;
+    .reg .b32  %r<4>;
+    .reg .b64  %rd<12>;
+    .reg .f32  %f<8>;
+
+    // pointer args -> registers -> global address space
+    ld.param.u64 %rd1, [x0];
+    ld.param.u64 %rd2, [x1];
+    ld.param.u64 %rd3, [add];
+    cvta.to.global.u64 %rd1, %rd1;
+    cvta.to.global.u64 %rd2, %rd2;
+    cvta.to.global.u64 %rd3, %rd3;
+
+    // a0 = blockIdx.x * blockDim.x + threadIdx.x ; if (a0 >= 64) skip   (64 = Tile N)
+    mov.u32 %r1, %ctaid.x;
+    mov.u32 %r2, %ntid.x;
+    mov.u32 %r3, %tid.x;
+    mad.lo.s32 %r1, %r1, %r2, %r3;
+    setp.ge.s32 %p1, %r1, 64;
+    @%p1 bra DONE;
+
+    // byte offset of element a0*2 (float = 4 bytes), then the three element addresses
+    mul.lo.s32 %r2, %r1, 2;
+    mul.wide.s32 %rd4, %r2, 4;
+    add.s64 %rd5, %rd1, %rd4;    // &x0[a0*2]
+    add.s64 %rd6, %rd2, %rd4;    // &x1[a0*2]
+    add.s64 %rd7, %rd3, %rd4;    // &add[a0*2]
+
+    // TODO(human): the Tile body from p00's .ir.txt (4 loads, 2 adds, 1 vector store)
+
+DONE:
+    ret;
+}
